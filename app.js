@@ -273,8 +273,8 @@ function route() {
   if (!C) return;
   stop();
   const [r, a, b] = (location.hash.slice(1) || 'home').split('/');
-  $$('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === (r === 'unit' ? 'path' : ['speak', 'lex', 'grammar', 'settings', 'method', 'install'].includes(r) ? 'more' : r)));
-  const V = { home, path, unit: () => unit(a, b), listen: () => listen(a), review, speak, more, lex, grammar, settings, method, install };
+  $$('#nav a').forEach(x => x.classList.toggle('on', x.dataset.r === (r === 'unit' ? 'path' : r === 'today' ? 'home' : ['speak', 'lex', 'grammar', 'settings', 'method', 'install'].includes(r) ? 'more' : r)));
+  const V = { home, path, unit: () => unit(a, b), listen: () => listen(a), review, today: session, speak, more, lex, grammar, settings, method, install };
   (V[r] || home)();
   window.scrollTo(0, 0);
 }
@@ -305,12 +305,48 @@ function home() {
      <div class="stat"><b>${fin}/${C.length}</b><span>leçons réussies</span></div></div></div></div>`) + `
   <main>
     ${installed() ? '' : `<a class="big inst" href="#install"><div class="ico r">${ic('down')}</div><div><b>Installer l’app sur ton téléphone</b><span>Une icône sur l’écran d’accueil, et ça marche sans réseau</span></div></a>`}
+    <a class="big" href="#today"><div class="ico g">${ic('star')}</div><div><b>${(S.sess || {})[today()] ? 'Séance du jour faite ✓ — encore une ?' : 'Séance du jour (10 min)'}</b><span>${Math.min(12, due)} révision${Math.min(12, due) > 1 ? 's' : ''} + ${newItems().length} phrases nouvelles, mélangées</span></div></a>
     <a class="big" href="#unit/${next.id}"><div class="ico">${ic('play')}</div><div><b>Continuer : leçon ${next.n}</b><span>${esc(next.title)}</span></div></a>
     <a class="big" href="#review"><div class="ico r">${ic('loop')}</div><div><b>Révision${due ? ` : ${due} phrase${due > 1 ? 's' : ''} à revoir` : ''}</b><span>Répétition espacée, pour ne rien oublier</span></div></a>
     <a class="big" href="#listen/${S.lastEp || next.id}"><div class="ico d">${ic('head')}</div><div><b>Mode écouteurs</b><span>Leçons audio mains libres, même écran éteint</span></div></a>
     <a class="big" href="#speak"><div class="ico g">${ic('mic')}</div><div><b>Labo de parole</b><span>Dis les phrases à voix haute, l’app t’écoute</span></div></a>
     <div class="tip"><b>Conseil du jour</b><br>${esc(tip)}</div>
   </main>`;
+}
+
+/* ================= daily session =================
+   Few new phrases at a time (5), mixed with the reviews that are due: each new phrase is
+   shown, then asked twice in the quiz (recognition, then production), among the reviews. */
+const newItems = (n = 5) => ALL.filter(it => !S.srs[it.k]).slice(0, n);
+function session() {
+  const fresh = newItems(), due = dueKeys().slice(0, 12).map(k => KI[k]).filter(Boolean);
+  view.innerHTML = top('Séance du jour', `${fresh.length} phrase${fresh.length > 1 ? 's' : ''} nouvelle${fresh.length > 1 ? 's' : ''}, puis ${due.length} révision${due.length > 1 ? 's' : ''} mélangées avec.`, '#home') + '<main id="pane"></main>';
+  const pane = $('#pane');
+  const quiz = () => {
+    const items = shuffle(fresh.concat(fresh, due));
+    if (!items.length) { pane.innerHTML = '<div class="tip">Tout est à jour, et tu as vu toutes les phrases du cours. Bravo !</div><a class="btn" href="#review">Révision libre</a>'; return; }
+    runQuiz(pane, items, {
+      n: items.length, types: ['fr2d', 'listen', 'speak', 'build', 'dict'], title: 'Séance', fresh: new Set(fresh.map(it => it.k)),
+      onEnd: (pct, box) => {
+        (S.sess = S.sess || {})[today()] = true; save();
+        box.insertAdjacentHTML('beforeend', `<p class="mute">Demain : les phrases ratées reviennent, et 5 nouvelles arrivent.</p><div class="row"><a class="btn" href="#home">Terminé</a>${fresh[0] ? `<a class="btn alt" href="#unit/${fresh[fresh.length - 1].u.id}/dlg">Voir le dialogue</a>` : ''}</div>`);
+      }
+    });
+  };
+  let i = 0;
+  const card = () => {
+    if (i >= fresh.length) return quiz();
+    const it = fresh[i];
+    pane.innerHTML = `<div class="step"><span>Nouveau ${i + 1} / ${fresh.length} · leçon ${it.u.n}</span></div>
+      <div class="card"><div class="d" style="font-size:28px">${esc(it.d)}</div>${S.set.ar ? `<div class="a ar" style="font-size:22px">${esc(it.a)}</div>` : ''}
+      <div class="f">${esc(it.f)}</div>${it.n ? `<div class="n">${esc(it.n)}</div>` : ''}
+      <div class="ctrls"><button class="round" id="pl">${ic('play')}</button><button class="round alt" id="sl">0.7×</button></div>
+      <p class="small mute">Écoute, puis répète-la deux fois à voix haute.</p></div>
+      <div class="row" style="margin-top:14px"><button class="btn" id="nx">${i + 1 < fresh.length ? 'Suivante' : 'C’est parti pour l’exercice'}</button></div>`;
+    $('#pl').onclick = () => play(it.au); $('#sl').onclick = () => play(it.au, 0.7); play(it.au);
+    $('#nx').onclick = () => { stop(); seen(it.k); i++; card(); };
+  };
+  card();
 }
 
 /* ================= path ================= */
@@ -492,7 +528,7 @@ function options(it, field, pool) {
   }
   return shuffle(out);
 }
-function makeQs(items, n, types) {
+function makeQs(items, n, types, fresh = new Set()) {
   const src = shuffle(items.slice()); const qs = [];
   for (let i = 0; i < n && src.length; i++) {
     const it = src[i % src.length];
@@ -500,10 +536,18 @@ function makeQs(items, n, types) {
     if (!ok.length) ok = ['fr2d'];
     qs.push({ it, t: ok[i % ok.length] });
   }
-  return shuffle(qs);
+  shuffle(qs);
+  // phrases just introduced: recognise first (choose the answer), produce afterwards (say it, build it)
+  const nth = {};
+  for (const q of qs) if (fresh.has(q.it.k)) {
+    const c = nth[q.it.k] = (nth[q.it.k] || 0) + 1;
+    q.t = c === 1 ? (q.it.au && Math.random() < .5 ? 'listen' : 'fr2d')
+      : (words(q.it.d).length >= 3 && Math.random() < .4 ? 'build' : 'speak');
+  }
+  return qs;
 }
-function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'build', 'dict'], onEnd, title = '' } = {}) {
-  const qs = makeQs(items, n, types), base = qs.length; let qi = 0, score = 0;
+function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'build', 'dict'], onEnd, title = '', fresh = new Set() } = {}) {
+  const qs = makeQs(items, n, types, fresh), base = qs.length; let qi = 0, score = 0;
   const pool = items;
   const next = () => {
     if (qi >= qs.length) return end();
