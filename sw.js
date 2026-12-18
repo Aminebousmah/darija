@@ -1,7 +1,7 @@
 // Offline support: app shell is precached, audio is cached on first play
 // (or all at once from Réglages > Hors-ligne). Range requests are answered
 // from the cache so audio seeking works offline, including on iPhone.
-const SHELL = 'darija-shell-v4';
+const SHELL = 'darija-shell-v5';
 const MEDIA = 'darija-media';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'data/course.json', 'data/media.json',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'];

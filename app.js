@@ -78,7 +78,7 @@ fetch('data/course.json').then(r => r.json()).then(d => {
 
 /* ================= audio ================= */
 const A = new Audio(); A.preload = 'auto';
-let cur = null, SEQ = 0;
+let cur = null, SEQ = 0, lastFile = null;  // lastFile: what was played last (null once a quiz question starts)
 const src = f => /^(https?:|native\/)/.test(f) ? f : 'audio/' + f;
 /* Darija voice: a native clip imported from the private pack wins; otherwise the synthetic voice, unless switched off */
 function applyVoice() {
@@ -111,6 +111,7 @@ function setQari() {
 function play(file, rate) {
   if (cur) { cur(false); cur = null; }
   if (!file) return Promise.resolve(false);  // no voice for this phrase (synthetic voice switched off)
+  lastFile = file;
   return new Promise(res => {
     cur = res;
     A.src = src(file); A.playbackRate = rate || S.set.rate;
@@ -470,12 +471,24 @@ function speakTurn(box, it, prompt) {
 
 /* ================= quiz engine ================= */
 function words(s) { return s.replace(/[?!.,;:«»…]/g, ' ').split(/\s+/).filter(Boolean); }
+/* wrong answers that look like the right one: same lesson, same size (a word among words,
+   a sentence among sentences), then the same size from the nearest lessons */
 function options(it, field, pool) {
-  const seenV = new Set([it[field].toLowerCase()]), out = [it];
-  for (const c of shuffle(pool.slice()).concat(shuffle(ALL.slice()))) {
+  const size = x => Math.min(words(x.d).length, 4), n = size(it);
+  const key = x => x[field].toLowerCase().replace(/[?!.,;:«»…]/g, '').trim();
+  const seen = new Set([key(it), it.d.toLowerCase(), it.f.toLowerCase()]), out = [it];
+  const ui = C.indexOf(it.u), near = c => Math.abs(C.indexOf(c.u) - ui);
+  const others = ALL.filter(c => !pool.includes(c) && !c.q === !it.q).sort((a, b) => near(a) - near(b) || Math.random() - .5);
+  const tiers = [
+    shuffle(pool.filter(c => size(c) === n)),
+    others.filter(c => size(c) === n).slice(0, 30),
+    shuffle(pool.filter(c => Math.abs(size(c) - n) === 1)),
+    shuffle(pool.slice()), others,
+  ];
+  for (const c of tiers.flat()) {
     if (out.length >= 4) break;
-    const v = c[field].toLowerCase(); if (seenV.has(v)) continue;
-    seenV.add(v); out.push(c);
+    if (seen.has(key(c)) || seen.has(c.d.toLowerCase()) || seen.has(c.f.toLowerCase())) continue;
+    seen.add(key(c)); seen.add(c.d.toLowerCase()); seen.add(c.f.toLowerCase()); out.push(c);
   }
   return shuffle(out);
 }
@@ -490,15 +503,17 @@ function makeQs(items, n, types) {
   return shuffle(qs);
 }
 function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'build', 'dict'], onEnd, title = '' } = {}) {
-  const qs = makeQs(items, n, types); let qi = 0, score = 0;
+  const qs = makeQs(items, n, types), base = qs.length; let qi = 0, score = 0;
   const pool = items;
   const next = () => {
     if (qi >= qs.length) return end();
-    const q = qs[qi], it = q.it; let answered = false;
-    const head = `<div class="step"><span>${title || 'Question'} ${qi + 1} / ${qs.length}</span><span>${score} ✓</span></div><div class="bar" style="margin-bottom:16px"><i style="width:${qi / qs.length * 100}%"></i></div>`;
+    const q = qs[qi], it = q.it; let answered = false; lastFile = null;
+    const head = `<div class="step"><span>${q.again ? 'On revoit une erreur' : `${title || 'Question'} ${qi + 1} / ${base}`}</span><span>${score} ✓</span></div><div class="bar" style="margin-bottom:16px"><i style="width:${Math.min(qi / base, 1) * 100}%"></i></div>`;
     const finish = ok => {
       if (answered) return; answered = true;
-      if (ok) { score++; addXP(q.t === 'speak' ? 6 : 4); } else addXP(1);
+      if (!ok && !q.again && qs.length < n * 2) qs.push({ it, t: q.t === 'build' || q.t === 'speak' ? q.t : 'fr2d', again: true });
+      if (q.again) { if (ok) addXP(2); }
+      else if (ok) { score++; addXP(q.t === 'speak' ? 6 : 4); } else addXP(1);
       grade(it.k, ok);
       $('#cont', box).hidden = false; $('#cont', box).focus();
     };
@@ -519,7 +534,8 @@ function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'buil
         const o = opts[b.dataset.o], ok = o === it || o[field].toLowerCase() === it[field].toLowerCase();
         b.classList.add(ok ? 'ok' : 'ko');
         if (!ok) $$('.opt', box).forEach(x => { if (opts[x.dataset.o][field].toLowerCase() === it[field].toLowerCase()) x.classList.add('ok'); });
-        showAns(ok); finish(ok); play(it.au);
+        showAns(ok); finish(ok);
+        if (q.t === 'fr2d') play(it.au);  // listening questions already played it: replay only on demand (▶)
       });
     } else if (q.t === 'build') {
       const target = words(it.d), extra = shuffle(ALL.filter(c => c !== it).flatMap(c => words(c.d)).filter(w => !target.includes(w))).slice(0, 2);
@@ -541,17 +557,19 @@ function runQuiz(box, items, { n = 12, types = ['listen', 'fr2d', 'speak', 'buil
     } else { // speak
       box.innerHTML = head + `<div class="qs">Dis en darija :</div><div class="q">${esc(it.f)}</div><div id="sp"></div>` + foot;
       speakTurn($('#sp', box), it, 'Appuie sur le micro et parle.').then(ok => {
+        const heard = lastFile === it.au;  // the self-check already played the model
         $('#sp', box).innerHTML = `<div class="card"><div class="d" style="font-size:26px">${esc(it.d)}</div>${S.set.ar ? `<div class="a ar" style="font-size:20px">${esc(it.a)}</div>` : ''}
           <div class="ctrls"><button class="round sm" id="pl">${ic('play')}</button><button class="round sm rec" id="rc">${ic('rec')}</button></div></div>`;
         $('#pl', box).onclick = () => play(it.au); $('#rc', box).onclick = e => recordCompare(it, e.currentTarget);
-        showAns(ok); finish(ok); play(it.au);
+        showAns(ok); finish(ok);
+        if (!heard) play(it.au);
       });
     }
     $('#cont', box).onclick = () => { stop(); qi++; next(); };
   };
   const end = () => {
-    const pct = Math.round(score / qs.length * 100);
-    box.innerHTML = `<div class="done-box"><b>${pct} %</b><p>${score} bonnes réponses sur ${qs.length}. ${pct >= 80 ? 'Excellent, tu maîtrises !' : pct >= 60 ? 'Pas mal ! Encore un tour pour bien fixer.' : 'Refais un tour : la répétition, c’est la clé.'}</p></div>`;
+    const total = base, pct = Math.round(score / total * 100);
+    box.innerHTML = `<div class="done-box"><b>${pct} %</b><p>${score} bonnes réponses sur ${total}. ${pct >= 80 ? 'Excellent, tu maîtrises !' : pct >= 60 ? 'Pas mal ! Encore un tour pour bien fixer.' : 'Refais un tour : la répétition, c’est la clé.'}</p></div>`;
     onEnd && onEnd(pct, box);
   };
   next();
